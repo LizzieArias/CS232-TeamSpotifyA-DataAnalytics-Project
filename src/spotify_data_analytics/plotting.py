@@ -3,11 +3,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import matplotlib.pyplot as plt
+import numpy as np
+import seaborn as sns
 
 if TYPE_CHECKING:
     import os
 
-    import numpy as np
     import numpy.typing as npt
     import polars as pl
     from matplotlib.axes import Axes
@@ -30,39 +31,86 @@ def save_figure(figure: Figure, output_path: str | os.PathLike[str]) -> None:
 def create_correlation_bar_chart(
     correlations: dict[str, float],
     title: str,
+    negligible_threshold: float = 0.10,
 ) -> tuple[Figure, Axes]:
-    features = list(correlations.keys())
-    values = list(correlations.values())
+    sns.set_theme(style="whitegrid", context="talk")
 
-    sorted_pairs = sorted(zip(values, features), reverse=True)
-    values, features = zip(*sorted_pairs)
-
-    fig, ax = plt.subplots(figsize=(10, 6))
-    bars = ax.barh(
-        list(features),
-        list(values),
-        color="skyblue",
-        edgecolor="steelblue",
+    sorted_items = sorted(
+        correlations.items(),
+        key=lambda item: item[1],
+        reverse=True,
+    )
+    features = [key for key, _ in sorted_items]
+    values: npt.NDArray[np.float64] = np.array(
+        [value for _, value in sorted_items],
+        dtype=np.float64,
     )
 
-    _ = ax.axvline(0, color="grey", linewidth=0.8, linestyle="--")
-    _ = ax.set_xlabel("Correlation Coefficient", fontsize=12)
-    _ = ax.set_title(title, fontsize=14, fontweight="bold")
-    _ = ax.set_xlim(-1.0, 1.0)
-    ax.grid(axis="x", linestyle=":", alpha=0.6)
+    max_abs = max(
+        float(np.max(np.abs(values)))  # pyright: ignore[reportAny]
+        if len(values)
+        else 0.0,
+        0.25,
+    )
+    norm_values = np.clip(values / max_abs, -1.0, 1.0)
+    color_map = sns.diverging_palette(230, 15, s=80, l=50, as_cmap=True)
+    bar_colors: list[tuple[np.float64, np.float64, np.float64, np.float64]] = [
+        color_map((value + 1.0) / 2.0)  # pyright: ignore[reportAny]
+        for value in norm_values  # pyright: ignore[reportAny]
+    ]
 
-    for bar in bars:  # pyright: ignore[reportUnknownVariableType]
-        bar: Rectangle
-        width = float(bar.get_width())  # pyright: ignore[reportUnknownArgumentType]
-        label_x_pos = width + (0.03 if width >= 0 else -0.08)
-        _ = ax.text(
-            label_x_pos,
-            bar.get_y() + bar.get_height() / 2,  # pyright: ignore[reportUnknownArgumentType]
-            f"{width:.2f}",
-            va="center",
-            fontsize=10,
+    fig, ax = plt.subplots(figsize=(10, 6))
+    _ = sns.barplot(
+        x=values,
+        y=features,
+        hue=features,
+        palette=bar_colors,
+        legend=False,
+        edgecolor="0.25",
+        linewidth=0.6,
+        ax=ax,
+    )
+
+    if negligible_threshold > 0:
+        _ = ax.axvspan(
+            -negligible_threshold,
+            negligible_threshold,
+            color="grey",
+            alpha=0.08,
+            label=f"|ρ| < {negligible_threshold:.2f} (small/negligible guide)",
         )
 
+    _ = ax.axvline(0, color="0.3", linewidth=1.0, linestyle="--")
+
+    limit = min(
+        1.0,
+        np.ceil((max_abs + 0.08) * 10) / 10,  # pyright: ignore[reportAny]
+    )
+    _ = ax.set_xlim(-limit, limit)
+    _ = ax.set_xlabel("Spearman Rank Correlation (ρ)", fontsize=12)
+    _ = ax.set_ylabel("")
+    _ = ax.set_title(title, fontsize=14, fontweight="bold", pad=12)
+
+    offset = limit * 0.02
+    for index, value in enumerate(values):  # pyright: ignore[reportAny]
+        value: np.float64
+        is_positive = value >= 0
+        x_positive = value + offset if is_positive else value - offset
+        _ = ax.text(
+            x_positive,
+            index,
+            f"{value:+.3f}",
+            va="center",
+            ha="left" if is_positive else "right",
+            fontsize=10,
+            fontweight="medium",
+            color="0.15",
+        )
+
+    if negligible_threshold > 0:
+        _ = ax.legend(loc="lower right", frameon=True, fontsize=9)
+
+    sns.despine(ax=ax, left=True, bottom=False)
     fig.tight_layout()
     return fig, ax
 
