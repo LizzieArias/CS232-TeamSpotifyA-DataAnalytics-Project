@@ -37,6 +37,7 @@ def main() -> None:
     fig, _ = create_interaction_bar_chart(
         interactions_df,
         title=settings.title,
+        method=settings.method,
     )
     save_figure(fig, settings.graph_output_path)
     plt.close(fig)

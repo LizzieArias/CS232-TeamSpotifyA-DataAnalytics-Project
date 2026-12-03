@@ -1,6 +1,6 @@
 # pyright: reportUnknownMemberType=false
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -13,7 +13,6 @@ if TYPE_CHECKING:
     import polars as pl
     from matplotlib.axes import Axes
     from matplotlib.figure import Figure
-    from matplotlib.patches import Rectangle
 
 __all__ = [
     "save_figure",
@@ -154,47 +153,117 @@ def create_interaction_bar_chart(
     interaction_df: pl.DataFrame,
     title: str,
     top_n: int = 20,
+    method: Literal["spearman", "pearson"] = "spearman",
+    method_label: str | None = None,
+    negligible_threshold: float = 0.10,
+    format_labels: bool = True,
 ) -> tuple[Figure, Axes]:
+    sns.set_theme(style="whitegrid", context="talk")
+
     df_top = interaction_df.head(top_n)
+    raw_names: list[str] = df_top.get_column("interaction").to_list()
+    correlations_list: list[float] = df_top.get_column("correlation").to_list()
 
-    interactions = df_top.get_column("interaction").to_list()
-    correlations: list[float] = df_top.get_column("correlation").to_list()
-    p_values: list[float] = df_top.get_column("p_value").to_list()
-
-    interactions.reverse()
-    correlations.reverse()
-    p_values.reverse()
-
-    fig, ax = plt.subplots(figsize=(10, 8))
-    colors = [
-        "skyblue" if correlation >= 0 else "lightcoral"
-        for correlation in correlations
+    ordered = list(reversed(list(zip(raw_names, correlations_list))))
+    labels = [
+        _format_interaction_label(name) if format_labels else name
+        for name, _ in ordered
     ]
-    bars = ax.barh(
-        interactions,
-        correlations,
-        color=colors,
-        edgecolor="steelblue",
+    values = np.array(
+        [correlation for _, correlation in ordered],
+        dtype=np.float64,
     )
 
-    _ = ax.axvline(0, color="grey", linewidth=0.8, linestyle="--")
-    _ = ax.set_xlabel("Spearman Correlation Coefficient", fontsize=12)
-    _ = ax.set_title(title, fontsize=14, fontweight="bold")
-    _ = ax.set_xlim(-1.0, 1.0)
-    ax.grid(axis="x", linestyle=":", alpha=0.6)
+    max_abs = max(
+        float(np.max(np.abs(values)))  # pyright: ignore[reportAny]
+        if len(values) > 0
+        else 0.0,
+        0.25,
+    )
+    norm_values = np.clip(values / max_abs, -1.0, 1.0)
+    color_map = sns.diverging_palette(230, 15, s=80, l=50, as_cmap=True)
+    bar_colors: list[tuple[np.float64, np.float64, np.float64, np.float64]] = [
+        color_map((value + 1.0) / 2.0)  # pyright: ignore[reportAny]
+        for value in norm_values  # pyright: ignore[reportAny]
+    ]
 
-    for bar, p_value in zip(bars, p_values):  # pyright: ignore[reportUnknownVariableType]
-        bar: Rectangle
-        width = float(bar.get_width())  # pyright: ignore[reportUnknownArgumentType]
-        label_x_pos = width + (0.03 if width >= 0 else -0.15)
-        sig_text = f"{width:.2f} (p={p_value:.1e})"
-        _ = ax.text(
-            label_x_pos,
-            bar.get_y() + bar.get_height() / 2,  # pyright: ignore[reportUnknownArgumentType]
-            sig_text,
-            va="center",
-            fontsize=9,
+    fig_height = max(6.0, min(14.0, 0.42 * len(labels) + 2.0))
+    fig, ax = plt.subplots(figsize=(11, fig_height))
+
+    _ = sns.barplot(
+        x=values,
+        y=labels,
+        hue=labels,
+        palette=bar_colors,
+        legend=False,
+        edgecolor="0.25",
+        linewidth=0.6,
+        ax=ax,
+    )
+
+    if negligible_threshold > 0:
+        _ = ax.axvspan(
+            -negligible_threshold,
+            negligible_threshold,
+            color="grey",
+            alpha=0.08,
+            label=f"|r| < {negligible_threshold:.2f} (small/negligible guide)",
         )
 
+    _ = ax.axvline(0, color="0.3", linewidth=1.0, linestyle="--")
+
+    limit = min(
+        1.0,
+        float(
+            np.ceil((max_abs + 0.08) * 10) / 10  # pyright: ignore[reportAny]
+        ),
+    )
+    _ = ax.set_xlim(-limit, limit)
+    resolved_label = _resolve_method_label(method, method_label)
+    _ = ax.set_xlabel(f"{resolved_label} Correlation Coefficient", fontsize=12)
+    _ = ax.set_ylabel("")
+    _ = ax.set_title(title, fontsize=14, fontweight="bold", pad=12)
+
+    offset = limit * 0.018
+    for index, value in enumerate(values):
+        value: np.float64
+        is_positive = value >= 0
+        x_positive = value + offset if is_positive else value - offset
+        _ = ax.text(
+            x_positive,
+            index,
+            f"{value:+.3f}",
+            va="center",
+            ha="left" if is_positive else "right",
+            fontsize=9.5,
+            fontweight="medium",
+            color="0.15",
+        )
+
+    if negligible_threshold > 0:
+        _ = ax.legend(loc="lower right", frameon=True, fontsize=9)
+
+    sns.despine(ax=ax, left=True, bottom=False)
     fig.tight_layout()
     return fig, ax
+
+
+def _format_interaction_label(raw_name: str) -> str:
+    if "_x_" in raw_name:
+        left, right = raw_name.split("_x_", maxsplit=1)
+        return f"{left} × {right}"
+    if "_div_" in raw_name:
+        left, right = raw_name.split("_div_", maxsplit=1)
+        return f"{left} / {right}"
+    return raw_name
+
+
+def _resolve_method_label(
+    method: Literal["spearman", "pearson"],
+    method_label: str | None,
+) -> str:
+    if method_label is not None:
+        return method_label
+    if method == "spearman":
+        return "Spearman Rank"
+    return "Pearson Linear"
